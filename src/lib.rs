@@ -1,5 +1,5 @@
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::OnceLock;
@@ -73,6 +73,66 @@ impl From<serde_json::Error> for SdkError {
 }
 
 pub type SdkResult<T> = Result<T, SdkError>;
+
+/// Options for spawning a host PTY terminal process (requires `Capability::HostControl`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TermSpawnOptions {
+    pub command: Option<String>,
+    pub shell: Option<String>,
+    pub cwd: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+impl Default for TermSpawnOptions {
+    fn default() -> Self {
+        Self {
+            command: None,
+            shell: None,
+            cwd: None,
+            cols: 88,
+            rows: 28,
+        }
+    }
+}
+
+/// Snapshot of a host PTY terminal session returned by `Context::term_*` calls.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TermSnapshot {
+    pub id: String,
+    pub shell: String,
+    pub cwd: String,
+    pub command: Option<String>,
+    pub running: bool,
+    pub exit_code: Option<i32>,
+    pub cols: u16,
+    pub rows: u16,
+    pub screen: String,
+    pub scrollback_lines: u32,
+    pub pid: Option<u32>,
+    pub seq: u64,
+    pub elapsed_ms: u64,
+}
+
+impl From<wit_types::TermSnapshot> for TermSnapshot {
+    fn from(s: wit_types::TermSnapshot) -> Self {
+        Self {
+            id: s.id,
+            shell: s.shell,
+            cwd: s.cwd,
+            command: s.command,
+            running: s.running,
+            exit_code: s.exit_code,
+            cols: s.cols,
+            rows: s.rows,
+            screen: s.screen,
+            scrollback_lines: s.scrollback_lines,
+            pid: s.pid,
+            seq: s.seq,
+            elapsed_ms: s.elapsed_ms,
+        }
+    }
+}
 
 /// Ergonomic host context available inside plugin handlers.
 #[derive(Clone, Copy, Default)]
@@ -258,6 +318,117 @@ impl Context {
             timeout_ms: Some(15_000),
         })?;
         Ok(resp)
+    }
+
+    pub fn send_document(
+        &self,
+        chat_id: i64,
+        file_name: &str,
+        data: &[u8],
+        caption_html: Option<&str>,
+        reply_to: Option<i32>,
+    ) -> SdkResult<SentMessage> {
+        let sent = host::telegram_send_document(
+            chat_id,
+            file_name,
+            data,
+            caption_html,
+            host::SendOptions {
+                reply_to,
+                parse_html: true,
+                disable_preview: true,
+                silent: false,
+            },
+        )?;
+        Ok(SentMessage {
+            chat_id: sent.chat_id,
+            message_id: sent.message_id,
+        })
+    }
+
+    /// Arm one-shot capture of the next message from `(chat_id, user_id)`.
+    /// Caught messages are optionally deleted from chat and delivered to `on_callback`
+    /// as `{"id": callback_id, "payload": message_text}` (or `<callback_id>:cancel` on `/cancel`).
+    pub fn ui_capture_input(
+        &self,
+        chat_id: i64,
+        user_id: i64,
+        ui_session_id: &str,
+        callback_id: &str,
+        delete_reply: bool,
+    ) -> SdkResult<()> {
+        Ok(host::ui_capture_input(
+            chat_id,
+            user_id,
+            ui_session_id,
+            callback_id,
+            delete_reply,
+        )?)
+    }
+
+    pub fn ui_cancel_input(&self, chat_id: i64, user_id: i64) -> SdkResult<bool> {
+        Ok(host::ui_cancel_input(chat_id, user_id)?)
+    }
+
+    pub fn ui_has_input_capture(&self, chat_id: i64, user_id: i64) -> SdkResult<bool> {
+        Ok(host::ui_has_input_capture(chat_id, user_id)?)
+    }
+
+    pub fn term_spawn(&self, opts: TermSpawnOptions) -> SdkResult<TermSnapshot> {
+        let snap = host::term_spawn(&wit_types::TermSpawnOptions {
+            command: opts.command,
+            shell: opts.shell,
+            cwd: opts.cwd,
+            cols: opts.cols,
+            rows: opts.rows,
+        })?;
+        Ok(snap.into())
+    }
+
+    pub fn term_snapshot(&self, term_id: &str, max_lines: Option<u32>) -> SdkResult<TermSnapshot> {
+        Ok(host::term_snapshot_get(term_id, max_lines)?.into())
+    }
+
+    pub fn term_scrollback(&self, term_id: &str, max_bytes: Option<u32>) -> SdkResult<String> {
+        Ok(host::term_scrollback(term_id, max_bytes)?)
+    }
+
+    pub fn term_write(&self, term_id: &str, data: &[u8]) -> SdkResult<()> {
+        Ok(host::term_write(term_id, data)?)
+    }
+
+    pub fn term_write_line(&self, term_id: &str, line: &str) -> SdkResult<()> {
+        let mut buf = line.as_bytes().to_vec();
+        if !buf.ends_with(b"\n") && !buf.ends_with(b"\r") {
+            buf.push(b'\r');
+        }
+        self.term_write(term_id, &buf)
+    }
+
+    pub fn term_signal(&self, term_id: &str, signal: &str) -> SdkResult<()> {
+        Ok(host::term_signal(term_id, signal)?)
+    }
+
+    pub fn term_resize(&self, term_id: &str, cols: u16, rows: u16) -> SdkResult<()> {
+        Ok(host::term_resize(term_id, cols, rows)?)
+    }
+
+    pub fn term_wait(&self, term_id: &str, timeout_ms: u32) -> SdkResult<TermSnapshot> {
+        Ok(host::term_wait(term_id, timeout_ms)?.into())
+    }
+
+    pub fn term_close(&self, term_id: &str, kill_running: bool) -> SdkResult<bool> {
+        Ok(host::term_close(term_id, kill_running)?)
+    }
+
+    pub fn term_list(&self) -> SdkResult<Vec<TermSnapshot>> {
+        Ok(host::term_list()?.into_iter().map(Into::into).collect())
+    }
+
+    /// Bind `term_id` to `ui_session_id` so the host calls `on_tick("term:<term_id>")`
+    /// whenever PTY output changes or the process exits.
+    pub fn term_bind_ui(&self, term_id: &str, ui_session_id: &str) -> SdkResult<()> {
+        Ok(host::term_bind_ui(term_id, ui_session_id)?)
     }
 }
 
