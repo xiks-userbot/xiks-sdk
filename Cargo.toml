@@ -1,0 +1,15 @@
+[package]
+name = "xiks-sdk"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Ergonomic Rust SDK for building Xiks WebAssembly Component Model (wasm32-wasip2) userbot plugins"
+repository = "https://github.com/xiks-userbot/xiks-sdk"
+include = ["src/**", "wit/**", "Cargo.toml", "README.md"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+wit-bindgen = "0.59"
+xiks-types = { git = "https://github.com/xiks-userbot/xiks-types" }
